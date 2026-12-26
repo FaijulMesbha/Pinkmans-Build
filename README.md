@@ -67,7 +67,7 @@ Brave search has been removed in this build. On Kali Linux, install in one
 command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/FaijulMesbha/Pinkmans-Build/main/pinkmans-install.sh | bash
+curl -fsSL https://github.com/FaijulMesbha/Pinkmans-Build/releases/download/pinkmans-build/pinkmans-install.sh | bash
 ```
 
 ## Build (Linux, on this machine)
