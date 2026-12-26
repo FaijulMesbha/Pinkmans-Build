@@ -1,4 +1,4 @@
-# LearnHarness Waffle
+# Pinkmans Build
 
 **This is a modified fork of LearnHarness — not built from the ground up.**
 All credit for the original design and implementation belongs to
@@ -6,6 +6,8 @@ All credit for the original design and implementation belongs to
 is a version of his LearnHarness (AGPL-3.0, © Amos Blomqvist) with additional
 changes layered on top. LearnHarness is an agent harness for learning: adaptive
 teaching, practice, and a persistent knowledge graph.
+
+Pinkmans Build lives in its own repository and is based on [LH Waffle](https://github.com/FaijulMesbha/LH-Waffle), itself a modified fork of [LearnHarness](https://github.com/amosblomqvist/learnharness) by Amos Blomqvist (AGPL-3.0). It is not built from the ground up.
 
 **This fork adds, on top of upstream 0.3.8:**
 
@@ -51,7 +53,7 @@ the as-built architecture is [`docs/architecture.md`](docs/architecture.md) §15
 
 A separate release build for learning spoken/conversational Arabic on
 Kali Linux. Download it from GitHub Releases:
-<https://github.com/FaijulMesbha/LH-Waffle/releases>.
+<https://github.com/FaijulMesbha/Pinkmans-Build/releases>.
 
 The build ships a guided in-app setup for the keys it needs:
 
@@ -59,11 +61,13 @@ The build ships a guided in-app setup for the keys it needs:
 - **Tavily API key** — web search
 - **Deepgram API key** — voice/dictation
 
+This build defaults to Arabic with spoken/conversational teaching, hides Brave, and walks you through the three keys inside the app on first launch.
+
 Brave search has been removed in this build. On Kali Linux, install in one
 command:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/FaijulMesbha/LH-Waffle/pinkmans-build/pinkmans-install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/FaijulMesbha/Pinkmans-Build/main/pinkmans-install.sh | bash
 ```
 
 ## Build (Linux, on this machine)

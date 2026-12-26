@@ -13,13 +13,14 @@
  * STAGED BY DEPENDENCY (owner, 2026-09-20: "first keys, then models —
  * there's no point presenting the model picker before the user has set a
  * key because there are no models to pick then"):
- *   Stage 1 — no keyed provider: a SELF-CONTAINED first-key screen
- *     (zero-keys wave, owner 2026-09-25): provider picker + one key
- *     input + save via PUT /api/keys/:id. The dialog STAYS MOUNTED —
- *     saving dispatches the "keys" signal, the fetch effect re-runs on
- *     it, and the stage flips to the pickers on its own. No Settings
- *     round-trip anymore; the draft lives in the caller's state,
- *     untouched throughout.
+ *   Stage 1 — the Pinkmans Build guided wizard (2026-12-26, owner brief:
+ *     a non-technical first run on DeepSeek): DeepSeek key (required) →
+ *     Tavily (skippable) → Deepgram (skippable) → automatic model setup
+ *     (deepseek-flash in all three slots) → "You're all set!" summary.
+ *     Saves ride PUT /api/keys/:id + the existing "keys" signal, so the
+ *     dialog STAYS MOUNTED and the derived step flips on its own; an
+ *     already-present key is never re-pasted (the wizard resumes at the
+ *     first missing key, and fully configured apps keep the pickers).
  *   Stage 2 — Strong → Cheap → Vision pickers over the FEDERATED catalog
  *     (keyed providers only), the vision slot filtered to image-capable
  *     models, in the app's shared dropdown language (ModelMenuList).
@@ -35,17 +36,14 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useBackdropDismiss } from "@/components/backdrop-dismiss";
-import type React from "react";
-import { type ModelCatalogEntry, type ModelSlotName, type ModelsSettings } from "@/src/core";
+import { type AuthKeyStatus, type ModelCatalogEntry, type ModelSlotName, type ModelsSettings } from "@/src/core";
 import { prettyModel } from "@/components/usage-format";
 import { ModelMenuList } from "@/components/settings/model-menu";
 import { MenuShell } from "@/components/menu-shell";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { Hint } from "@/components/ui/hint";
-import { type ProviderKeyInfo } from "@/components/settings/keys-section";
-import { ProviderMenuList } from "@/components/settings/model-menu";
 import { ChatGPTBackgroundAccess } from "@/components/settings/chatgpt-connection";
-import { NativeSubscriptionBackgroundAccess, SubscriptionConnections } from "@/components/settings/subscription-connections";
+import { NativeSubscriptionBackgroundAccess } from "@/components/settings/subscription-connections";
 import { defaultOrderLevel, populateLevel, THINKING_LABEL } from "@/components/thinking-default";
 import { ThinkingMenuList } from "@/components/settings/model-menu";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
@@ -76,6 +74,92 @@ export function setupStage(
 ): "keys" | "pickers" {
 	if (providers === null) return "keys"; // fetch failed → the honest fallback
 	return providers.some((p) => p.keyPresent) ? "pickers" : "keys";
+}
+
+// ── The Pinkmans Build wizard (guided first-run, 2026-12-26) ─────────────
+// Plain-language key steps for a non-technical learner: DeepSeek is
+// REQUIRED (no skip), Tavily and Deepgram are skippable. No mention of
+// Brave anywhere (owner ruling: Brave stays hidden).
+
+export type WizardStep = "deepseek" | "tavily" | "deepgram" | "models" | "done" | "pickers";
+
+interface WizardKeyStepMeta {
+	envVar: string;
+	/** Step number for the header's indicator ("Step 1 of 4" …). */
+	step: number;
+	title: string;
+	blurb: string;
+	/** The sign-up page the link button opens in a new tab. */
+	url: string;
+	linkLabel: string;
+	instructions: readonly string[];
+	/** False for the required DeepSeek step — no "Skip for now". */
+	skippable: boolean;
+}
+
+export const WIZARD_KEY_STEPS: Readonly<Record<"deepseek" | "tavily" | "deepgram", WizardKeyStepMeta>> = {
+	deepseek: {
+		envVar: "DEEPSEEK_API_KEY",
+		step: 1,
+		title: "Connect your AI",
+		blurb: "Pinkmans Build thinks with DeepSeek. This one is required — the other two are optional.",
+		url: "https://platform.deepseek.com/api_keys",
+		linkLabel: "Open DeepSeek API keys",
+		instructions: [
+			"Open platform.deepseek.com and sign in or create a free account.",
+			"Click API Keys on the left.",
+			"Click Create new API key.",
+			"Copy the key (starts with sk-) and paste it here.",
+		],
+		skippable: false,
+	},
+	tavily: {
+		envVar: "TAVILY_API_KEY",
+		step: 2,
+		title: "Add web search (optional)",
+		blurb: "Web search lets the app find fresh sources while researching. You can add it later.",
+		url: "https://app.tavily.com",
+		linkLabel: "Open Tavily",
+		instructions: [
+			"Open app.tavily.com and sign up for a free account.",
+			"Copy your API key (it starts with tvly-).",
+			"Paste it here.",
+		],
+		skippable: true,
+	},
+	deepgram: {
+		envVar: "DEEPGRAM_API_KEY",
+		step: 3,
+		title: "Add voice typing (optional)",
+		blurb: "Voice typing lets you talk to the app instead of typing. You can add it later.",
+		url: "https://console.deepgram.com",
+		linkLabel: "Open Deepgram console",
+		instructions: [
+			"Open console.deepgram.com and sign in or sign up.",
+			"Click API Keys, then Create Key.",
+			"Copy the key and paste it here.",
+		],
+		skippable: true,
+	},
+};
+
+/** Pure: the wizard's step for the current truth — models configured =
+ *  the existing pickers behavior; else the first missing (and unskipped)
+ *  key; else the automatic model step; the auto-config's success parks
+ *  on "done". Exported for tests. */
+export function wizardStepFor(opts: {
+	keyStatuses: AuthKeyStatus[] | undefined;
+	modelsConfigured: boolean;
+	skipped: { tavily?: boolean; deepgram?: boolean };
+	autoModels: ModelsSettings | null;
+}): WizardStep {
+	if (opts.autoModels) return "done";
+	if (opts.modelsConfigured) return "pickers";
+	const present = (id: string) => opts.keyStatuses?.some((k) => k.id === id && k.present) ?? false;
+	if (!present("DEEPSEEK_API_KEY")) return "deepseek";
+	if (!present("TAVILY_API_KEY") && !opts.skipped.tavily) return "tavily";
+	if (!present("DEEPGRAM_API_KEY") && !opts.skipped.deepgram) return "deepgram";
+	return "models";
 }
 
 /** Prefill (owner, BYOK wave 2026-09-22): each pinned tier opens with its
@@ -110,113 +194,6 @@ export function prefillLevelFromPin(
 	return populateLevel(pin?.thinkingLevel, entry.supportedLevels);
 }
 
-/** Stage 1's pure body — exported for SSR pins (the delete/settings
- *  body pattern). The wrapper owns state + effects + the portal.
- *
- * The first-key screen (owner, zero-keys wave): provider picker (the
- * app's shared dropdown language, ProviderMenuList), one paste input,
- * Save. A save that 400s keeps the line inline (the keys section's
- * shape-gates write user-facing error text). */
-export function SetupKeysBody({
-	providers,
-	provider,
-	value,
-	saving,
-	error,
-	menuOpen,
-	onToggleMenu,
-	onPick,
-	onValue,
-	onSave,
-	menuAnchor,
-}: {
-	/** The full provider roster (GET /api/keys providers) — undefined
-	 *  while it loads; the picker renders an honest empty state then. */
-	providers: ProviderKeyInfo[] | undefined;
-	/** The chosen provider; null = the picker trigger reads "Pick a
-	 *  provider…". */
-	provider: ProviderKeyInfo | null;
-	value: string;
-	saving: boolean;
-	error: string | null;
-	menuOpen: boolean;
-	onToggleMenu: () => void;
-	onPick: (p: ProviderKeyInfo) => void;
-	onValue: (v: string) => void;
-	onSave: () => void;
-	/** The MenuShell anchor — wired by the wrapper (its triggerRef). */
-	menuAnchor: React.RefObject<HTMLDivElement | null>;
-}) {
-	return (
-		<div className="flex flex-col gap-3 px-6 py-5" data-testid="setup-stage-keys">
-			<p className="text-xs text-muted-foreground">
-				Choose your AI provider and paste its API key. You’ll pick your models next.
-			</p>
-			<div className="flex flex-col gap-2">
-				<div ref={menuAnchor} className="relative max-w-96">
-					<button
-						type="button"
-						aria-label="Provider"
-						data-testid="setup-key-provider"
-						aria-expanded={menuOpen}
-						onClick={onToggleMenu}
-						className="flex h-7 w-full items-center gap-1 rounded-sm border border-border bg-background px-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
-					>
-						<span className="min-w-0 flex-1 truncate text-left">{provider ? provider.label : "Pick a provider…"}</span>
-						<span aria-hidden className="text-muted-foreground">
-							▾
-						</span>
-					</button>
-					{menuOpen && (
-						<MenuShell
-							anchorRef={menuAnchor}
-							testid="setup-key-provider-menu"
-							preferredSide="down"
-							align="left"
-							menuClass="flex w-[22rem] flex-col rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
-						>
-							<ProviderMenuList providers={providers ?? []} onPick={onPick} />
-						</MenuShell>
-					)}
-				</div>
-				{provider && (
-					<div className="flex max-w-96 items-center gap-2">
-						<input
-							type="text"
-							value={value}
-							onChange={(e) => onValue(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === "Enter" && value.trim()) onSave();
-							}}
-							placeholder="Paste key…"
-							aria-label={`${provider.label} key`}
-							data-testid="setup-key-input"
-							disabled={saving}
-							autoFocus
-							className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
-						/>
-						<button
-							type="button"
-							onClick={onSave}
-							disabled={saving || !value.trim()}
-							data-testid="setup-key-save"
-							className="shrink-0 rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
-						>
-							{saving ? "Saving…" : "Save key"}
-						</button>
-					</div>
-				)}
-				{error && (
-					<p role="alert" data-testid="setup-key-error" className="text-xs text-red-400">
-						{error}
-					</p>
-				)}
-			</div>
-			<div className="mt-2 border-t border-border/60 pt-4"><h3 className="mb-3 font-ui text-xs text-muted-foreground">Subscriptions</h3><SubscriptionConnections setup /></div>
-		</div>
-	);
-}
-
 export function SetupDialog({
 	open,
 	onClose,
@@ -238,21 +215,29 @@ export function SetupDialog({
 	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [openMenu, setOpenMenu] = useState<{ slot: ModelSlotName; kind: "model" | "thinking" } | null>(null);
-	// Stage 1's first-key screen (zero-keys wave): the provider roster,
-	// the chosen provider + pasted value, its busy/error pair, and its own
-	// menu-open bit (the slot menus' dismissal machinery covers it too —
-	// see the trigger testid branch below).
-	const [keyProviders, setKeyProviders] = useState<ProviderKeyInfo[] | undefined>(undefined);
-	const [keyProvider, setKeyProvider] = useState<ProviderKeyInfo | null>(null);
-	const [keyValue, setKeyValue] = useState("");
-	const [keySaving, setKeySaving] = useState(false);
-	const [keyError, setKeyError] = useState<string | null>(null);
-	const [keyMenuOpen, setKeyMenuOpen] = useState(false);
-	// Stage 1's provider-picker trigger wrapper — the shared shell's anchor.
-	// Declared with the other hooks: the early `if (!open) return null` sits
-	// below them all. (Stage 2's slot menus anchor by anchorTestid instead —
-	// see the slot MenuShell below for why a ref cannot work there.)
-	const keyTriggerRef = useRef<HTMLDivElement>(null);
+	// The Pinkmans Build wizard (2026-12-26): the key statuses from
+	// GET /api/keys, the skip flags for the two optional steps, the shared
+	// paste/busy/error trio for whichever key step is showing, and the
+	// auto-model-setup state ("Choose models manually" flips to the old
+	// pickers stage as the advanced fallback).
+	const [keyStatuses, setKeyStatuses] = useState<AuthKeyStatus[] | undefined>(undefined);
+	const [skipped, setSkipped] = useState<{ tavily?: boolean; deepgram?: boolean }>({});
+	const [wizardValue, setWizardValue] = useState("");
+	const [wizardSaving, setWizardSaving] = useState(false);
+	const [wizardError, setWizardError] = useState<string | null>(null);
+	const [manualPickers, setManualPickers] = useState(false);
+	const [autoStatus, setAutoStatus] = useState<"idle" | "running" | "done" | "error">("idle");
+	const [autoModels, setAutoModels] = useState<ModelsSettings | null>(null);
+	const [autoError, setAutoError] = useState<string | null>(null);
+	/** "Change" on an already-saved key re-shows its step (owner: saved
+	 *  keys are never forced to re-paste, but changing one stays possible). */
+	const [wizardOverride, setWizardOverride] = useState<"deepseek" | "tavily" | "deepgram" | null>(null);
+	/** Within a saved-key step, "Change" reveals the paste field. */
+	const [wizardChanging, setWizardChanging] = useState(false);
+	/** Auto-setup runs once per wizard visit — a ref guard, because the
+	 *  effect's own setAutoStatus("running") would re-run it (autoStatus
+	 *  is a dep) and the cleanup would cancel the in-flight PUT. */
+	const autoStartedRef = useRef(false);
 
 	// The keys signal (zero-keys wave): keys-section saves/deletes AND
 	// THIS dialog's own first-key save dispatch it; the fetch effect below
@@ -263,8 +248,25 @@ export function SetupDialog({
 		if (section === "keys") setKeysTick((t) => t + 1);
 	});
 
+	// Fresh wizard state per OPEN (not per keys tick — a saved key must
+	// advance the wizard, not restart it): skips, the manual-pickers
+	// fallback, the auto-setup state, and the paste field all reset.
+	useEffect(() => {
+		if (!open) return;
+		setSkipped({});
+		setManualPickers(false);
+		setAutoStatus("idle");
+		autoStartedRef.current = false;
+		setAutoModels(null);
+		setAutoError(null);
+		setWizardOverride(null);
+		setWizardChanging(false);
+		setWizardValue("");
+		setWizardError(null);
+	}, [open]);
+
 	// Fresh /api/models per open AND per keys change — a key saved a
-	// moment ago (stage 1's own screen) widens the pickers immediately.
+	// moment ago (the wizard's own screen) advances the step immediately.
 	useEffect(() => {
 		if (!open) return;
 		let cancelled = false;
@@ -274,8 +276,8 @@ export function SetupDialog({
 		setError(null);
 		fetch("/api/keys")
 			.then((r) => r.json())
-			.then((b: { providers?: ProviderKeyInfo[] }) => { if (!cancelled) setKeyProviders(b.providers ?? []); })
-			.catch(() => { if (!cancelled) setKeyProviders([]); });
+			.then((b: { keys?: AuthKeyStatus[] }) => { if (!cancelled) setKeyStatuses(b.keys ?? []); })
+			.catch(() => { if (!cancelled) setKeyStatuses([]); });
 		fetch("/api/models")
 			.then((r) => { if (!r.ok) throw new Error("Catalog unavailable"); return r.json(); })
 			.then((b: ModelsBody) => {
@@ -315,20 +317,12 @@ export function SetupDialog({
 			// never also fire. One Esc, one action.
 			e.preventDefault();
 			e.stopPropagation();
-			if (keyMenuOpen) {
-				setKeyMenuOpen(false);
-				return;
-			}
 			if (openMenu !== null) setOpenMenu(null);
 			else onClose();
 		};
 		const onPointerDown = (e: PointerEvent) => {
 			if (!(e.target instanceof Element)) return;
 			const t = e.target;
-			if (keyMenuOpen) {
-				if (t.closest("[data-lh-menu]") || t.closest('[data-testid="setup-key-provider"]')) return;
-				setKeyMenuOpen(false);
-			}
 			if (openMenu === null) return;
 			const triggerTestid =
 				openMenu.kind === "model" ? `setup-trigger-${openMenu.slot}` : `setup-thinking-${openMenu.slot}`;
@@ -341,36 +335,97 @@ export function SetupDialog({
 			document.removeEventListener("keydown", onKey);
 			document.removeEventListener("pointerdown", onPointerDown);
 		};
-	}, [open, onClose, openMenu, keyMenuOpen]);
+	}, [open, onClose, openMenu]);
+
+	// Auto model setup (wizard's model step): once the DeepSeek key is in
+	// and every step is complete or skipped, fill all three slots with
+	// deepseek-flash (fallback: the first deepseek model) and PUT the models
+	// section. Runs once per wizard visit — autoStatus gates re-runs.
+	useEffect(() => {
+		if (!open || body === null || failed || manualPickers) return;
+		if (autoStartedRef.current) return;
+		// Any pinned slot means the app already uses the old pickers flow
+		// (prefilled slots) — skip auto-setup so those pickers show.
+		const configured = SLOT_ORDER.some((s) => body.slots?.[s]?.model);
+		if (configured) return;
+		const present = (id: string) => keyStatuses?.some((k) => k.id === id && k.present) ?? false;
+		if (!present("DEEPSEEK_API_KEY")) return;
+		if (!present("TAVILY_API_KEY") && !skipped.tavily) return;
+		if (!present("DEEPGRAM_API_KEY") && !skipped.deepgram) return;
+		const deepseekModels = body.models.filter((m) => m.provider === "deepseek");
+		const pick = deepseekModels.find((m) => m.id === "deepseek-flash") ?? deepseekModels[0];
+		if (!pick) {
+			setAutoStatus("error");
+			setAutoError("No DeepSeek models are available yet. Check your connection and retry, or choose models manually.");
+			return;
+		}
+		let cancelled = false;
+		autoStartedRef.current = true;
+		setAutoStatus("running");
+		void (async () => {
+			const models: ModelsSettings = {};
+			for (const slot of SLOT_ORDER) models[slot] = { model: { provider: pick.provider, id: pick.id } };
+			const res = await fetch("/api/settings/models", {
+				method: "PUT",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(models),
+			}).catch(() => null);
+			if (cancelled) return;
+			if (!res || !res.ok) {
+				const errBody = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+				setAutoStatus("error");
+				setAutoError(res ? (errBody?.error ?? `Save failed (${res.status})`) : "Save failed. Check your connection and try again.");
+				return;
+			}
+			setAutoModels(models);
+			setAutoStatus("done");
+			notifySettingsSaved("models");
+		})();
+		return () => { cancelled = true; };
+	}, [open, body, failed, manualPickers, keyStatuses, skipped]);
 
 	if (!open) return null;
 
-	const stage = failed ? "keys" : setupStage(body ? body.providers : null);
-	const allPicked = SLOT_ORDER.every((s) => picked[s]);
-
-	/** Stage 1's save: PUT the pasted key, dispatch the keys signal, and
-	 *  CLEAN the local screen — the signal re-fetch widens the catalog and
-	 *  the stage flips to the pickers on its own; the dialog stays mounted
-	 *  the whole way. Shape-gate 400s keep their user-facing line inline. */
-	async function saveKey() {
-		if (!keyProvider || !keyValue.trim() || keySaving) return;
-		setKeySaving(true);
-		setKeyError(null);
-		const res = await fetch(`/api/keys/${encodeURIComponent(keyProvider.envVar)}`, {
+	/** The wizard's key save: PUT the pasted key, dispatch the keys signal
+	 *  so the fetch effect re-runs and the step advances on its own. The
+	 *  API's error message shows inline (shape-gate 400s included). */
+	async function saveWizardKey(envVar: string) {
+		const value = wizardValue.trim();
+		if (!value || wizardSaving) return;
+		setWizardSaving(true);
+		setWizardError(null);
+		const res = await fetch(`/api/keys/${encodeURIComponent(envVar)}`, {
 			method: "PUT",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ value: keyValue }),
+			body: JSON.stringify({ value }),
 		}).catch(() => null);
-		setKeySaving(false);
+		setWizardSaving(false);
 		if (!res || !res.ok) {
-			const body = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
-			setKeyError(res ? (body?.error ?? `Save failed (${res.status})`) : "Save failed. Check your connection and try again.");
+			const errBody = (await res?.json().catch(() => ({}))) as { error?: string } | undefined;
+			setWizardError(res ? (errBody?.error ?? `Save failed (${res.status})`) : "Save failed. Check your connection and try again.");
 			return;
 		}
-		setKeyProvider(null);
-		setKeyValue("");
+		setWizardValue("");
+		setWizardOverride(null);
+		setWizardChanging(false);
 		notifySettingsSaved("keys");
 	}
+
+	// Any pinned slot means the old pickers flow already applies — don't
+	// hijack into the auto wizard.
+	const modelsConfigured = body !== null && SLOT_ORDER.some((s) => body.slots?.[s]?.model);
+	const step = failed
+		? "pickers"
+		: wizardOverride
+			? wizardOverride
+			: autoStatus === "done" && autoModels
+				? "done"
+				: manualPickers
+					? "pickers"
+					: wizardStepFor({ keyStatuses, modelsConfigured, skipped, autoModels });
+	const stepNumber = step === "deepseek" ? 1 : step === "tavily" ? 2 : step === "deepgram" ? 3 : 4;
+	const keyPresent = (id: string) => keyStatuses?.some((k) => k.id === id && k.present) ?? false;
+	const allPicked = SLOT_ORDER.every((s) => picked[s]);
 
 	async function save() {
 		if (!allPicked || saving) return;
@@ -407,13 +462,18 @@ export function SetupDialog({
 			<div
 				role="dialog"
 				aria-modal="true"
-				aria-label="Set up your models"
+				aria-label="Pinkmans Build Setup"
 				data-testid="setup-dialog"
 				className="settings-dialog-pop flex max-h-[85vh] w-[640px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
 				onClick={(e) => e.stopPropagation()}
 			>
 				<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-5">
-					<h2 className="font-title text-2xl tracking-tight">Set up your models</h2>
+					<h2 className="font-title text-2xl tracking-tight">Pinkmans Build Setup</h2>
+					{!failed && step !== "pickers" && step !== "done" && (
+						<span className="text-xs text-muted-foreground" data-testid="setup-step-indicator">
+							Step {stepNumber} of 4
+						</span>
+					)}
 					<Hint label="Close" binding="escape" side="left">
 <button
 						type="button"
@@ -427,33 +487,13 @@ export function SetupDialog({
 </Hint>
 				</header>
 
-				{stage === "keys" ? (
+				{failed ? (
 					<div className="flex flex-col px-6 py-5">
-						{failed ? (
-							<p className="text-sm text-foreground">
-								Model catalog could not be loaded. Check the connection and retry.
-							</p>
-						) : (
-							<SetupKeysBody
-								providers={keyProviders}
-								provider={keyProvider}
-								value={keyValue}
-								saving={keySaving}
-								error={keyError}
-								menuOpen={keyMenuOpen}
-								menuAnchor={keyTriggerRef}
-								onToggleMenu={() => setKeyMenuOpen((v) => !v)}
-								onPick={(p) => {
-									setKeyProvider(p);
-									setKeyMenuOpen(false);
-									setKeyError(null);
-								}}
-								onValue={setKeyValue}
-								onSave={() => void saveKey()}
-							/>
-						)}
+						<p className="text-sm text-foreground">
+							Model catalog could not be loaded. Check the connection and retry.
+						</p>
 					</div>
-				) : (
+				) : step === "pickers" ? (
 					<div className="flex flex-col gap-4 overflow-y-auto px-6 py-5" data-testid="setup-stage-pickers">
 						<p className="text-xs text-muted-foreground">
 							Pick the model for each tier. All three are required before chats can start.
@@ -586,6 +626,213 @@ export function SetupDialog({
 							</button>
 							{error && <p className="text-xs text-red-400">{error}</p>}
 						</div>
+					</div>
+				) : step === "deepseek" || step === "tavily" || step === "deepgram" ? (
+					(() => {
+						const meta = WIZARD_KEY_STEPS[step];
+						const saved = keyPresent(meta.envVar);
+						const masked = keyStatuses?.find((k) => k.id === meta.envVar)?.masked ?? null;
+						return (
+							<div className="flex flex-col gap-3 overflow-y-auto px-6 py-5" data-testid={`setup-wizard-${step}`}>
+								<div className="flex flex-col gap-1">
+									<h3 className="font-title text-lg">{meta.title}</h3>
+									<p className="text-sm text-muted-foreground">{meta.blurb}</p>
+								</div>
+								<ol className="flex flex-col gap-1 text-sm">
+									{meta.instructions.map((line, i) => (
+										<li key={i}>{`${i + 1}. ${line}`}</li>
+									))}
+								</ol>
+								<a
+									href={meta.url}
+									target="_blank"
+									rel="noreferrer"
+									data-testid="setup-wizard-link"
+									className="w-fit rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+								>
+									{meta.linkLabel}
+								</a>
+								{saved ? (
+									<div className="flex flex-col gap-2" data-testid="setup-wizard-saved">
+										<p className="text-sm text-muted-foreground">
+											This key is already saved{masked ? ` (${masked})` : ""}.
+										</p>
+										<div className="flex gap-2">
+											<button
+												type="button"
+												data-testid="setup-wizard-continue"
+												onClick={() => {
+													setWizardOverride(null);
+													setWizardChanging(false);
+												}}
+												className="rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+											>
+												Continue
+											</button>
+											<button
+												type="button"
+												data-testid="setup-wizard-change"
+												onClick={() => setWizardChanging(true)}
+												className="rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-muted-foreground transition-colors hover:border-muted-foreground/50"
+											>
+												Change
+											</button>
+										</div>
+										{wizardChanging && (
+											<div className="flex max-w-96 items-center gap-2">
+												<input
+													type="password"
+													value={wizardValue}
+													onInput={(e) => setWizardValue((e.target as HTMLInputElement).value)}
+													onKeyDown={(e) => {
+														if (e.key === "Enter" && wizardValue.trim()) void saveWizardKey(meta.envVar);
+													}}
+													placeholder="Paste a new key…"
+													aria-label={`${meta.title} key`}
+													data-testid="setup-wizard-key-input"
+													disabled={wizardSaving}
+													autoFocus
+													className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+												/>
+												<button
+													type="button"
+													onClick={() => void saveWizardKey(meta.envVar)}
+													disabled={wizardSaving || !wizardValue.trim()}
+													data-testid="setup-wizard-save"
+													className="shrink-0 rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+												>
+													{wizardSaving ? "Saving…" : "Save & Continue"}
+												</button>
+											</div>
+										)}
+									</div>
+								) : (
+									<>
+										<div className="flex max-w-96 items-center gap-2">
+											<input
+												type="password"
+												value={wizardValue}
+												onInput={(e) => setWizardValue((e.target as HTMLInputElement).value)}
+												onKeyDown={(e) => {
+													if (e.key === "Enter" && wizardValue.trim()) void saveWizardKey(meta.envVar);
+												}}
+												placeholder="Paste key…"
+												aria-label={`${meta.title} key`}
+												data-testid="setup-wizard-key-input"
+												disabled={wizardSaving}
+												autoFocus
+												className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-xs text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+											/>
+											<button
+												type="button"
+												onClick={() => void saveWizardKey(meta.envVar)}
+												disabled={wizardSaving || !wizardValue.trim()}
+												data-testid="setup-wizard-save"
+												className="shrink-0 rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50 disabled:cursor-not-allowed disabled:opacity-40"
+											>
+												{wizardSaving ? "Saving…" : "Save & Continue"}
+											</button>
+										</div>
+										{meta.skippable && (
+											<button
+												type="button"
+												data-testid="setup-wizard-skip"
+												onClick={() => {
+													setSkipped((prev) => ({ ...prev, [step === "tavily" ? "tavily" : "deepgram"]: true }));
+													setWizardValue("");
+													setWizardError(null);
+												}}
+												className="w-fit rounded-sm px-1 py-0.5 text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+											>
+												Skip for now
+											</button>
+										)}
+									</>
+								)}
+								{wizardError && (
+									<p role="alert" data-testid="setup-wizard-error" className="text-xs text-red-400">
+										{wizardError}
+									</p>
+								)}
+							</div>
+						);
+					})()
+				) : step === "models" ? (
+					<div className="flex flex-col gap-3 px-6 py-5" data-testid="setup-wizard-models">
+						{autoStatus === "error" ? (
+							<>
+								<p role="alert" data-testid="setup-auto-error" className="text-sm text-red-400">
+									{autoError}
+								</p>
+								<button
+									type="button"
+									data-testid="setup-choose-manual"
+									onClick={() => setManualPickers(true)}
+									className="w-fit rounded-sm border border-border bg-background px-3 py-1.5 font-ui text-xs text-foreground transition-colors hover:border-muted-foreground/50"
+								>
+									Choose models manually
+								</button>
+							</>
+						) : (
+							<p className="text-sm text-muted-foreground" data-testid="setup-auto-running">
+								Setting up your models…
+							</p>
+						)}
+					</div>
+				) : (
+					<div className="flex flex-col gap-4 px-6 py-5" data-testid="setup-wizard-done">
+						<h3 className="font-title text-lg">You’re all set!</h3>
+						<ul className="flex flex-col gap-1 text-sm text-muted-foreground">
+							<li className="flex items-center gap-2">
+								<span>AI: ready — DeepSeek is connected.</span>
+								<button
+									type="button"
+									data-testid="setup-wizard-change-deepseek"
+									onClick={() => setWizardOverride("deepseek")}
+									className="rounded-sm px-1 py-0.5 text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+								>
+									Change
+								</button>
+							</li>
+							<li className="flex items-center gap-2">
+								<span>
+									Web search: {keyPresent("TAVILY_API_KEY") ? "on" : "skipped — you can add it later."}
+								</span>
+								{keyPresent("TAVILY_API_KEY") && (
+									<button
+										type="button"
+										data-testid="setup-wizard-change-tavily"
+										onClick={() => setWizardOverride("tavily")}
+										className="rounded-sm px-1 py-0.5 text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+									>
+										Change
+									</button>
+								)}
+							</li>
+							<li className="flex items-center gap-2">
+								<span>
+									Voice typing: {keyPresent("DEEPGRAM_API_KEY") ? "on" : "skipped — you can add it later."}
+								</span>
+								{keyPresent("DEEPGRAM_API_KEY") && (
+									<button
+										type="button"
+										data-testid="setup-wizard-change-deepgram"
+										onClick={() => setWizardOverride("deepgram")}
+										className="rounded-sm px-1 py-0.5 text-xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+									>
+										Change
+									</button>
+								)}
+							</li>
+						</ul>
+						<button
+							type="button"
+							data-testid="setup-start-learning"
+							onClick={() => autoModels && onDone(autoModels)}
+							className="w-fit rounded-sm border border-border bg-background px-4 py-2 font-ui text-sm text-foreground transition-colors hover:border-muted-foreground/50"
+						>
+							Start learning Arabic
+						</button>
 					</div>
 				)}
 			</div>

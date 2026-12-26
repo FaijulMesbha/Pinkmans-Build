@@ -5,7 +5,7 @@
 # (~/.local/bin/pinkmans) plus a desktop entry.
 set -euo pipefail
 
-APPIMAGE_URL="https://github.com/FaijulMesbha/LH-Waffle/releases/download/pinkmans-build/PinkmansBuild-0.4.0-x86_64.AppImage"
+APPIMAGE_URL="https://github.com/FaijulMesbha/Pinkmans-Build/releases/download/pinkmans-build/PinkmansBuild-0.4.0-x86_64.AppImage"
 OPT_DIR="$HOME/.local/opt/pinkmans"
 INSTALL_DIR="$OPT_DIR/squashfs-root"
 BIN_DIR="$HOME/.local/bin"
