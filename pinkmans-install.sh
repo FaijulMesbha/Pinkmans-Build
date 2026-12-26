@@ -17,7 +17,7 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 # ── 1. Get the AppImage: prefer a local copy beside the script ──────────────
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
+SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || pwd)"
 APPIMAGE="$TMP_DIR/PinkmansBuild.AppImage"
 LOCAL_APPIMAGE="$(ls "$SCRIPT_DIR"/PinkmansBuild-*.AppImage 2>/dev/null | head -n 1 || true)"
 if [ -n "$LOCAL_APPIMAGE" ]; then
